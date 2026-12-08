@@ -122,6 +122,15 @@ int ff_tls_open_underlying(TLSShared *c, URLContext *parent, const char *uri, AV
     return ret;
 }
 
+void ff_dtls_set_pending_packet(URLContext *h, const uint8_t *buf, int size)
+{
+    /* Every TLS backend's private context starts with TLSShared. */
+    TLSShared *s = h->priv_data;
+
+    s->pending_pkt      = size > 0 ? buf : NULL;
+    s->pending_pkt_size = size > 0 ? size : 0;
+}
+
 /**
  * Read all data from the given URL url and store it in the given buffer bp.
  */

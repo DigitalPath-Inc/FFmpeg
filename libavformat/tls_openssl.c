@@ -544,7 +544,18 @@ static int url_bio_bread(BIO *b, char *buf, int len)
 {
     TLSContext *c = BIO_get_data(b);
     TLSShared *s = &c->tls_shared;
-    int ret = ffurl_read(s->is_dtls ? s->udp : s->tcp, buf, len);
+    int ret;
+
+    if (s->is_dtls && s->pending_pkt) {
+        /* A datagram the caller already read from the socket; deliver it once,
+         * truncated to the buffer like recv() would. */
+        ret = FFMIN(len, s->pending_pkt_size);
+        memcpy(buf, s->pending_pkt, ret);
+        s->pending_pkt      = NULL;
+        s->pending_pkt_size = 0;
+    } else {
+        ret = ffurl_read(s->is_dtls ? s->udp : s->tcp, buf, len);
+    }
     if (ret >= 0) {
 #if CONFIG_UDP_PROTOCOL
         if (s->is_dtls && s->listen && !c->dest_addr_len) {

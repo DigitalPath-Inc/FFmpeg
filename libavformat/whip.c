@@ -1382,6 +1382,9 @@ next_packet:
 
         /* Handle DTLS handshake */
         if (ff_is_dtls_packet(whip->buf, ret) || is_dtls_active) {
+            /* In passive mode this packet is the peer's ClientHello. */
+            int peer_hello_size = !is_dtls_active && ff_is_dtls_packet(whip->buf, ret) ? ret : 0;
+
             whip->whip_ice_time = av_gettime_relative();
             /* Start consent timer when ICE selected */
             whip->whip_last_consent_tx_time = whip->whip_last_consent_rx_time = whip->whip_ice_time;
@@ -1393,7 +1396,12 @@ next_packet:
             ret = dtls_initialize(s);
             if (ret < 0)
                 goto end;
+            /* The ClientHello was read from the socket above, so the DTLS stack
+             * would never see it and would wait for the peer to retransmit it
+             * (1s by default). Hand it over instead. */
+            ff_dtls_set_pending_packet(whip->dtls_uc, whip->buf, peer_hello_size);
             ret = ffurl_handshake(whip->dtls_uc);
+            ff_dtls_set_pending_packet(whip->dtls_uc, NULL, 0);
             if (ret < 0) {
                 whip->state = WHIP_STATE_FAILED;
                 av_log(whip, AV_LOG_ERROR, "DTLS session failed\n");

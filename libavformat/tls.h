@@ -71,6 +71,15 @@ typedef struct TLSShared {
     URLContext *udp;
     URLContext *tcp;
 
+    /**
+     * A datagram the caller already read from the external socket, such as the
+     * peer's DTLS ClientHello consumed while waiting for ICE. It is returned
+     * once by the first socket read, before reading the socket. Not owned; the
+     * caller keeps it valid until the handshake completes.
+     */
+    const uint8_t *pending_pkt;
+    int pending_pkt_size;
+
     int is_dtls;
     int use_srtp;
 
@@ -115,6 +124,13 @@ int ff_tls_open_underlying(TLSShared *c, URLContext *parent, const char *uri, AV
 int ff_url_read_all(const char *url, AVBPrint *bp);
 
 int ff_tls_set_external_socket(URLContext *h, URLContext *sock);
+
+/**
+ * Hand a datagram that was already read from the external socket to the DTLS
+ * stack, so the handshake does not wait for the peer to retransmit it.
+ * Pass NULL/0 to clear. Backends that do not support this ignore it.
+ */
+void ff_dtls_set_pending_packet(URLContext *h, const uint8_t *buf, int size);
 
 int ff_dtls_export_materials(URLContext *h, char *dtls_srtp_materials, size_t materials_sz);
 
