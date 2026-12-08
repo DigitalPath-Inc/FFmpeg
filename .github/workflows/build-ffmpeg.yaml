@@ -5,37 +5,48 @@ on:
     branches:
       - master
 
+# This repository is public (CIS downloads releases/latest without auth), and a
+# public repository cannot call reusable workflows from DigitalPath-Inc/.github-private.
+# So versioning and releasing are done here, with the built-in GITHUB_TOKEN.
 permissions:
-  id-token: write
   contents: read
-  actions: read
-  security-events: write
 
 jobs:
   version:
     name: Generate release version
-    uses: DigitalPath-Inc/.github-private/.github/workflows/semver-bump.yaml@master
-    with:
-      fail_on_error: false
-  release:
-    name: Create GitHub Release
-    uses: DigitalPath-Inc/.github-private/.github/workflows/github-release.yaml@master
-    needs:
-      - version
-    with:
-      version: ${{ needs.version.outputs.version }}
-    secrets:
-      gh-app-id: ${{ secrets.GH_CROSS_REPO_APP_ID }}
-      gh-app-key: ${{ secrets.GH_CROSS_REPO_KEY }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      version_bump: ${{ steps.bump.outputs.version_bump }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install commitizen
+        run: pipx install commitizen
+
+      - name: Get next version
+        id: bump
+        run: |
+          echo '{"commitizen":{"name":"cz_conventional_commits","tag_format":"v$version","version_scheme":"semver","version_provider":"scm"}}' > cz.json
+          if VERSION=$(cz bump --get-next --yes); then
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "version_bump=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No version bump from the commits since the last tag; skipping release."
+            echo "version_bump=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-alpine:
     name: Build ffmpeg-webrtc Alpine package
-    needs:
-      - version
-      - release
+    needs: version
+    if: needs.version.outputs.version_bump == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Build in Alpine container
         run: |
@@ -71,28 +82,21 @@ jobs:
 
           tar -czf ffmpeg-webrtc-alpine.tar.gz -C pkg .
 
-      - name: Github App Token
-        uses: actions/create-github-app-token@v3
-        id: github-app-token
+      - name: Upload ffmpeg-webrtc-alpine.tar.gz
+        uses: actions/upload-artifact@v7
         with:
-          app-id: ${{ secrets.GH_CROSS_REPO_APP_ID }}
-          private-key: ${{ secrets.GH_CROSS_REPO_KEY }}
-          owner: DigitalPath-Inc
-
-      - name: Upload Alpine package to release
-        run: gh release upload v${{ needs.version.outputs.version }} ffmpeg-webrtc-alpine.tar.gz
-        env:
-          GH_TOKEN: ${{ steps.github-app-token.outputs.token }}
+          name: ffmpeg-webrtc-alpine.tar.gz
+          path: ffmpeg-webrtc-alpine.tar.gz
+          if-no-files-found: error
 
   build-ubuntu:
     name: Build ffmpeg-webrtc Ubuntu package
-    needs:
-      - version
-      - release
+    needs: version
+    if: needs.version.outputs.version_bump == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -125,17 +129,34 @@ jobs:
 
           dpkg-deb --build build ffmpeg-webrtc.deb
 
-      - name: Github App Token
-        uses: actions/create-github-app-token@v3
-        id: github-app-token
+      - name: Upload ffmpeg-webrtc.deb
+        uses: actions/upload-artifact@v7
         with:
-          app-id: ${{ secrets.GH_CROSS_REPO_APP_ID }}
-          private-key: ${{ secrets.GH_CROSS_REPO_KEY }}
-          owner: DigitalPath-Inc
+          name: ffmpeg-webrtc.deb
+          path: ffmpeg-webrtc.deb
+          if-no-files-found: error
 
-      - name: Upload Ubuntu package to release
-        run: gh release upload v${{ needs.version.outputs.version }} ffmpeg-webrtc.deb
+  release:
+    name: Create GitHub Release
+    # Only after both packages build, so releases/latest always has its files.
+    needs:
+      - version
+      - build-alpine
+      - build-ubuntu
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release with packages
+        run: |
+          gh release create "v${{ needs.version.outputs.version }}" \
+            dist/ffmpeg-webrtc-alpine.tar.gz dist/ffmpeg-webrtc.deb \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
         env:
-          GH_TOKEN: ${{ steps.github-app-token.outputs.token }}
-
-
+          GH_TOKEN: ${{ github.token }}
