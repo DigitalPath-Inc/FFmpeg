@@ -148,6 +148,13 @@
 #define WHIP_ICE_CONSENT_EXPIRED_TIMER 30000
 
 /**
+ * The most datagrams to read from the UDP socket per packet written. Enough to keep up
+ * with the server's STUN/DTLS/RTCP traffic at any frame rate, but bounded so a flood of
+ * incoming datagrams cannot stall sending.
+ */
+#define WHIP_MAX_RECV_PER_PACKET 64
+
+/**
  * RTP history packet size.
  * Target is buffering 1000ms of RTP history packets.
  *
@@ -2027,7 +2034,7 @@ end:
 
 static int whip_write_packet(AVFormatContext *s, AVPacket *pkt)
 {
-    int ret;
+    int ret, i;
     WHIPContext *whip = s->priv_data;
     AVStream *st = s->streams[pkt->stream_index];
     AVFormatContext *rtp_ctx = st->priv_data;
@@ -2055,42 +2062,54 @@ static int whip_write_packet(AVFormatContext *s, AVPacket *pkt)
     /**
      * Receive packets from the server such as ICE binding requests, DTLS messages,
      * and RTCP like PLI requests, then respond to them.
+     *
+     * Drain the socket instead of reading one datagram per packet written. Otherwise, at
+     * low frame rates the server's RTCP feedback (e.g. NACKs on a lossy link) can arrive
+     * faster than it is read, the socket's receive buffer fills, and the kernel drops the
+     * consent responses with everything else: the session then expires although the
+     * server kept answering.
      */
-    ret = ffurl_read(whip->udp, whip->buf, sizeof(whip->buf));
-    if (ret < 0) {
-        if (ret == AVERROR(EAGAIN))
-            goto write_packet;
-        av_log(whip, AV_LOG_ERROR, "Failed to read from UDP socket\n");
-        goto end;
-    }
-    if (!ret) {
-        av_log(whip, AV_LOG_ERROR, "Receive EOF from UDP socket\n");
-        goto end;
-    }
-    if (ice_is_binding_response(whip->buf, ret)) {
-        whip->whip_last_consent_rx_time = av_gettime_relative();
-        av_log(whip, AV_LOG_DEBUG, "Consent Freshness check received\n");
-    }
-    if (ff_is_dtls_packet(whip->buf, ret)) {
-        if ((ret = ffurl_write(whip->dtls_uc, whip->buf, ret)) < 0) {
-            av_log(whip, AV_LOG_ERROR, "Failed to handle DTLS message\n");
+    for (i = 0; i < WHIP_MAX_RECV_PER_PACKET; i++) {
+        /**
+         * Writing a DTLS message below copies the DTLS context's blocking mode onto this
+         * socket, so set non-blocking again before every read: a blocking read would stall
+         * sending until the server's next datagram arrives.
+         */
+        whip->udp->flags |= AVIO_FLAG_NONBLOCK;
+        ret = ffurl_read(whip->udp, whip->buf, sizeof(whip->buf));
+        if (ret < 0) {
+            if (ret == AVERROR(EAGAIN))
+                break;
+            av_log(whip, AV_LOG_ERROR, "Failed to read from UDP socket\n");
             goto end;
         }
+        if (!ret) {
+            av_log(whip, AV_LOG_ERROR, "Receive EOF from UDP socket\n");
+            goto end;
+        }
+        if (ice_is_binding_response(whip->buf, ret)) {
+            whip->whip_last_consent_rx_time = av_gettime_relative();
+            av_log(whip, AV_LOG_DEBUG, "Consent Freshness check received\n");
+        }
+        if (ff_is_dtls_packet(whip->buf, ret)) {
+            if ((ret = ffurl_write(whip->dtls_uc, whip->buf, ret)) < 0) {
+                av_log(whip, AV_LOG_ERROR, "Failed to handle DTLS message\n");
+                goto end;
+            }
+            continue;
+        }
+        if (media_is_rtcp(whip->buf, ret)) {
+            uint8_t fmt = whip->buf[0] & 0x1f;
+            uint8_t pt = whip->buf[1];
+            /**
+             * Handle RTCP NACK packet
+             * Refer to RFC 4585 6.2.1
+             * The Generic NACK message is identified by PT=RTPFB and FMT=1
+             */
+            if (pt == RTCP_RTPFB && fmt == 1)
+                handle_nack_rtx(s, ret);
+        }
     }
-    if (media_is_rtcp(whip->buf, ret)) {
-        uint8_t fmt = whip->buf[0] & 0x1f;
-        uint8_t pt = whip->buf[1];
-        /**
-         * Handle RTCP NACK packet
-         * Refer to RFC 4585 6.2.1
-         * The Generic NACK message is identified by PT=RTPFB and FMT=1
-         */
-        if (pt != RTCP_RTPFB)
-            goto write_packet;
-        if (fmt == 1)
-            handle_nack_rtx(s, ret);
-    }
-write_packet:
     now = av_gettime_relative();
     if (now - whip->whip_last_consent_rx_time > WHIP_ICE_CONSENT_EXPIRED_TIMER * WHIP_US_PER_MS) {
         av_log(whip, AV_LOG_ERROR,
