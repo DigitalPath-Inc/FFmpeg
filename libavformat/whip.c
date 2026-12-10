@@ -2056,7 +2056,7 @@ static int whip_write_packet(AVFormatContext *s, AVPacket *pkt)
             goto end;
         }
         whip->whip_last_consent_tx_time = now;
-        av_log(whip, AV_LOG_DEBUG, "Consent Freshness check sent\n");
+        av_log(whip, AV_LOG_VERBOSE, "Consent Freshness check sent\n");
     }
 
     /**
@@ -2089,7 +2089,7 @@ static int whip_write_packet(AVFormatContext *s, AVPacket *pkt)
         }
         if (ice_is_binding_response(whip->buf, ret)) {
             whip->whip_last_consent_rx_time = av_gettime_relative();
-            av_log(whip, AV_LOG_DEBUG, "Consent Freshness check received\n");
+            av_log(whip, AV_LOG_VERBOSE, "Consent Freshness check received\n");
         }
         if (ff_is_dtls_packet(whip->buf, ret)) {
             if ((ret = ffurl_write(whip->dtls_uc, whip->buf, ret)) < 0) {
